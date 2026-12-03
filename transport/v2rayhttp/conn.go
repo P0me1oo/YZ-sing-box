@@ -130,6 +130,9 @@ func (c *HTTPConn) Upstream() any {
 }
 
 type HTTP2Conn struct {
+	access sync.Mutex
+	ready  bool
+	closed bool
 	reader io.Reader
 	writer io.Writer
 	create chan struct{}
@@ -151,19 +154,31 @@ func NewLateHTTPConn(writer io.Writer) *HTTP2Conn {
 }
 
 func (c *HTTP2Conn) Setup(reader io.Reader, err error) {
-	c.reader = reader
-	c.err = err
+	c.access.Lock()
+	if c.ready {
+		c.access.Unlock()
+		_ = common.Close(reader)
+		return
+	}
+	c.reader, c.err, c.ready = reader, err, true
 	close(c.create)
+	c.access.Unlock()
 }
 
 func (c *HTTP2Conn) Read(b []byte) (n int, err error) {
-	if c.reader == nil {
+	if c.create != nil {
 		<-c.create
-		if c.err != nil {
-			return 0, c.err
-		}
 	}
-	n, err = c.reader.Read(b)
+	c.access.Lock()
+	reader, setupErr, closed := c.reader, c.err, c.closed
+	c.access.Unlock()
+	if closed {
+		return 0, net.ErrClosed
+	}
+	if setupErr != nil {
+		return 0, setupErr
+	}
+	n, err = reader.Read(b)
 	return n, baderror.WrapH2(err)
 }
 
@@ -173,7 +188,19 @@ func (c *HTTP2Conn) Write(b []byte) (n int, err error) {
 }
 
 func (c *HTTP2Conn) Close() error {
-	return common.Close(c.reader, c.writer)
+	c.access.Lock()
+	if c.closed {
+		c.access.Unlock()
+		return nil
+	}
+	c.closed = true
+	if c.create != nil && !c.ready {
+		c.ready, c.err = true, net.ErrClosed
+		close(c.create)
+	}
+	reader, writer := c.reader, c.writer
+	c.access.Unlock()
+	return common.Close(reader, writer)
 }
 
 func (c *HTTP2Conn) LocalAddr() net.Addr {

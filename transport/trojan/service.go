@@ -3,6 +3,7 @@ package trojan
 import (
 	"context"
 	"encoding/binary"
+	"io"
 	"net"
 	"sync"
 
@@ -65,11 +66,12 @@ func (s *Service[K]) UpdateUsers(userList []K, passwordList []string) error {
 
 func (s *Service[K]) NewConnection(ctx context.Context, conn net.Conn, source M.Socksaddr, onClose N.CloseHandlerFunc) error {
 	var key [KeyLength]byte
-	n, err := conn.Read(key[:])
+	n, err := readAuthentication(conn, key[:])
 	if err != nil {
+		if n > 0 {
+			return s.fallback(ctx, conn, source, key[:n], E.Cause(err, "read authentication"), onClose)
+		}
 		return err
-	} else if n != KeyLength {
-		return s.fallback(ctx, conn, source, key[:n], E.New("bad request size"), onClose)
 	}
 
 	s.userAccess.RLock()
@@ -119,6 +121,29 @@ func (s *Service[K]) NewConnection(ctx context.Context, conn net.Conn, source M.
 		return HandleMuxConnection(ctx, conn, source, s.handler, s.logger, onClose)
 	}
 	return nil
+}
+
+func readAuthentication(reader io.Reader, key []byte) (int, error) {
+	read := 0
+	for read < len(key) {
+		n, err := reader.Read(key[read:])
+		next := read + n
+		// Ordinary HTTP requests should fall back immediately, even if a client
+		// waits for a response before sending 56 bytes or closing its stream.
+		for _, value := range key[read:next] {
+			if !(value >= '0' && value <= '9' || value >= 'a' && value <= 'f') {
+				return next, E.New("bad authentication prefix")
+			}
+		}
+		read = next
+		if read == len(key) {
+			return read, nil
+		}
+		if err != nil {
+			return read, err
+		}
+	}
+	return read, nil
 }
 
 func (s *Service[K]) fallback(ctx context.Context, conn net.Conn, source M.Socksaddr, header []byte, err error, onClose N.CloseHandlerFunc) error {

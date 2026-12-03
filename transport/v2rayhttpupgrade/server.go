@@ -1,7 +1,10 @@
 package v2rayhttpupgrade
 
 import (
+	"bufio"
 	"context"
+	"github.com/sagernet/sing/common/buf"
+	sBufio "github.com/sagernet/sing/common/bufio"
 	"net"
 	"net/http"
 	"os"
@@ -107,9 +110,15 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		s.invalidRequest(writer, request, http.StatusInternalServerError, E.New("invalid connection, maybe HTTP/2"))
 		return
 	}
-	conn, _, err := hijacker.Hijack()
+	conn, reader, err := hijacker.Hijack()
 	if err != nil {
 		s.invalidRequest(writer, request, http.StatusInternalServerError, E.Cause(err, "hijack failed"))
+		return
+	}
+	conn, err = preserveUpgradePayload(conn, reader.Reader)
+	if err != nil {
+		_ = conn.Close()
+		s.invalidRequest(writer, request, 0, E.Cause(err, "read buffered payload"))
 		return
 	}
 	s.handler.NewConnectionEx(v2rayhttp.DupContext(request.Context()), conn, sHttp.SourceAddress(request), M.Socksaddr{}, nil)
@@ -142,4 +151,18 @@ func (s *Server) ServePacket(listener net.PacketConn) error {
 
 func (s *Server) Close() error {
 	return common.Close(common.PtrOrNil(s.httpServer))
+}
+
+// net/http may read authentication bytes together with the upgrade request.
+func preserveUpgradePayload(conn net.Conn, reader *bufio.Reader) (net.Conn, error) {
+	if reader.Buffered() == 0 {
+		return conn, nil
+	}
+	size := reader.Buffered()
+	buffer := buf.NewSize(size)
+	if _, err := buffer.ReadFullFrom(reader, size); err != nil {
+		buffer.Release()
+		return conn, err
+	}
+	return sBufio.NewCachedConn(conn, buffer), nil
 }
