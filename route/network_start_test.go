@@ -12,7 +12,7 @@ func TestNetworkStartWaitsForInitialInterfaceUpdates(t *testing.T) {
 		first := make(chan struct{})
 		manager := &NetworkManager{ctx: context.Background(), interfaceUpdateDone: first}
 		result := make(chan error, 1)
-		go func() { result <- manager.waitInitialInterfaceUpdate() }()
+		go func() { result <- manager.waitInitialInterfaceUpdate(manager.ctx) }()
 		synctest.Wait()
 		if manager.started.Load() {
 			t.Fatal("首次接口更新未完成时，不能标记核心已启动")
@@ -41,7 +41,7 @@ func TestNetworkStartCanCancelInitialInterfaceUpdate(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		manager := &NetworkManager{ctx: ctx, interfaceUpdateDone: make(chan struct{})}
 		result := make(chan error, 1)
-		go func() { result <- manager.waitInitialInterfaceUpdate() }()
+		go func() { result <- manager.waitInitialInterfaceUpdate(manager.ctx) }()
 		synctest.Wait()
 		cancel()
 		synctest.Wait()

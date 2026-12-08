@@ -77,6 +77,10 @@ func (r *Router) UpdateRules(rules []option.Rule, ruleSets []option.RuleSet) err
 		newRules = append(newRules, rule)
 	}
 
+	if err := r.validateRuleActions(newRules); err != nil {
+		return err
+	}
+
 	if r.started {
 		if setsChanged && len(newRuleSets) > 0 {
 			startContext := adapter.NewHTTPStartContext()
@@ -118,10 +122,14 @@ func (r *Router) UpdateRules(rules []option.Rule, ruleSets []option.RuleSet) err
 		if oldUpdater != nil {
 			_ = oldUpdater.Close()
 		}
-		r.ruleSetUpdater = R.NewRuleSetUpdater(r.ctx, newRuleSets)
+		r.ruleSetUpdater = R.NewRuleSetUpdater(r.ctx, r.logger, newRuleSets)
 		if r.ruleSetUpdater != nil {
 			r.ruleSetUpdater.Start()
 		}
+		for _, ruleSet := range newRuleSets {
+			ruleSet.RegisterCallback(func(adapter.RuleSet) { r.updateRuleSetNeedFindProcess() })
+		}
+		r.updateRuleSetNeedFindProcess()
 		r.network.Initialize(newRuleSets)
 	}
 	for _, rule := range oldRules {

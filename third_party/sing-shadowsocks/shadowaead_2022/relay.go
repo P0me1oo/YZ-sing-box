@@ -9,8 +9,8 @@ import (
 	"net"
 	"os"
 
-	"github.com/sagernet/sing-box/third_party/sing-shadowsocks/shadowaead"
 	"github.com/sagernet/sing-shadowsocks"
+	"github.com/sagernet/sing-shadowsocks/shadowaead"
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"

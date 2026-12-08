@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sagernet/sing-box/third_party/sing-shadowsocks/shadowaead"
 	"github.com/sagernet/sing-shadowsocks"
+	"github.com/sagernet/sing-shadowsocks/shadowaead"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/auth"
 	"github.com/sagernet/sing/common/buf"
@@ -30,9 +30,9 @@ import (
 var _ shadowsocks.MultiService[int] = (*MultiService[int])(nil)
 
 type MultiService[U comparable] struct {
-	userAccess sync.RWMutex
 	*Service
 
+	access   sync.RWMutex
 	uPSK     map[U][]byte
 	uPSKHash map[[aes.BlockSize]byte]U
 	uCipher  map[U]cipher.Block
@@ -96,11 +96,11 @@ func (s *MultiService[U]) UpdateUsers(userList []U, keyList [][]byte) error {
 		}
 	}
 
-	s.userAccess.Lock()
-	defer s.userAccess.Unlock()
+	s.access.Lock()
 	s.uPSK = uPSK
 	s.uPSKHash = uPSKHash
 	s.uCipher = uCipher
+	s.access.Unlock()
 	return nil
 }
 
@@ -128,7 +128,6 @@ func (s *MultiService[U]) NewConnection(ctx context.Context, conn net.Conn, meta
 }
 
 func (s *MultiService[U]) NewConnection0(ctx context.Context, conn net.Conn, metadata M.Metadata, handshakeReader io.Reader, handshakeSuccess func()) error {
-	userKeys, userHashes, _ := s.userSnapshot()
 	requestHeader := make([]byte, s.keySaltLength+aes.BlockSize+shadowaead.Overhead+RequestHeaderFixedChunkLength)
 	var (
 		n   int
@@ -166,12 +165,11 @@ func (s *MultiService[U]) NewConnection0(ctx context.Context, conn net.Conn, met
 	}
 	b.Decrypt(eiHeader, eiHeader)
 
-	var user U
-	var uPSK []byte
-	if u, loaded := userHashes[_eiHeader]; loaded {
-		user = u
-		uPSK = userKeys[u]
-	} else {
+	s.access.RLock()
+	user, loaded := s.uPSKHash[_eiHeader]
+	uPSK := s.uPSK[user]
+	s.access.RUnlock()
+	if !loaded {
 		return ErrInvalidRequest
 	}
 
@@ -272,7 +270,6 @@ func (s *MultiService[U]) NewPacket(ctx context.Context, conn N.PacketConn, buff
 }
 
 func (s *MultiService[U]) newPacket(ctx context.Context, conn N.PacketConn, buffer *buf.Buffer, metadata M.Metadata) error {
-	userKeys, userHashes, userCiphers := s.userSnapshot()
 	if buffer.Len() < PacketMinimalHeaderSize {
 		return ErrPacketTooShort
 	}
@@ -285,12 +282,12 @@ func (s *MultiService[U]) newPacket(ctx context.Context, conn N.PacketConn, buff
 	s.udpBlockCipher.Decrypt(eiHeader, buffer.Range(aes.BlockSize, 2*aes.BlockSize))
 	xorWords(eiHeader, eiHeader, packetHeader)
 
-	var user U
-	var uPSK []byte
-	if u, loaded := userHashes[_eiHeader]; loaded {
-		user = u
-		uPSK = userKeys[u]
-	} else {
+	s.access.RLock()
+	user, loaded := s.uPSKHash[_eiHeader]
+	uPSK := s.uPSK[user]
+	uCipher := s.uCipher[user]
+	s.access.RUnlock()
+	if !loaded {
 		return E.New("invalid request")
 	}
 
@@ -371,6 +368,10 @@ process:
 		err = E.Cause(err, "read padding length")
 		goto returnErr
 	}
+	if int(paddingLen) > buffer.Len() {
+		err = ErrPacketTooShort
+		goto returnErr
+	}
 	buffer.Advance(int(paddingLen))
 
 	destination, err := M.SocksaddrSerializer.ReadAddrPort(buffer)
@@ -381,15 +382,9 @@ process:
 	metadata.Protocol = "shadowsocks"
 	metadata.Destination = destination
 	s.udpNat.NewContextPacket(ctx, sessionId, buffer, metadata, func(natConn N.PacketConn) (context.Context, N.PacketWriter) {
-		return auth.ContextWithUser(ctx, user), &serverPacketWriter{s.Service, conn, natConn, session, userCiphers[user]}
+		return auth.ContextWithUser(ctx, user), &serverPacketWriter{s.Service, conn, natConn, session, uCipher}
 	})
 	return nil
-}
-
-func (s *MultiService[U]) userSnapshot() (map[U][]byte, map[[aes.BlockSize]byte]U, map[U]cipher.Block) {
-	s.userAccess.RLock()
-	defer s.userAccess.RUnlock()
-	return s.uPSK, s.uPSKHash, s.uCipher
 }
 
 func (s *MultiService[U]) newUDPSession(uPSK []byte) *serverUDPSession {

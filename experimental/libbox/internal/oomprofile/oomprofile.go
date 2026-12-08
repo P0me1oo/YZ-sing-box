@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -19,17 +18,7 @@ type stackRecord struct {
 	Stack []uintptr
 }
 
-type memProfileRecord struct {
-	AllocBytes, FreeBytes     int64
-	AllocObjects, FreeObjects int64
-	Stack                     []uintptr
-}
-
-func (r *memProfileRecord) InUseBytes() int64 {
-	return r.AllocBytes - r.FreeBytes
-}
-
-func (r *memProfileRecord) InUseObjects() int64 {
+func (r *memProfileRecord) inUseObjects() int64 {
 	return r.AllocObjects - r.FreeObjects
 }
 
@@ -52,28 +41,27 @@ type labelMap struct {
 	labelSet
 }
 
-func WriteFile(destPath string, name string) (string, error) {
+func WriteFile(filePath string, name string) error {
 	writer, ok := profileWriters[name]
 	if !ok {
-		return "", fmt.Errorf("unsupported profile %q", name)
+		return fmt.Errorf("unsupported profile %q", name)
 	}
-
-	filePath := filepath.Join(destPath, name+".pb")
 	file, err := os.Create(filePath)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer file.Close()
-
-	if err := writer(file); err != nil {
+	err = writer(file)
+	if err != nil {
 		_ = os.Remove(filePath)
-		return "", err
+		return err
 	}
-	if err := file.Close(); err != nil {
+	err = file.Close()
+	if err != nil {
 		_ = os.Remove(filePath)
-		return "", err
+		return err
 	}
-	return filePath, nil
+	return nil
 }
 
 var profileWriters = map[string]func(io.Writer) error{
@@ -338,12 +326,12 @@ func writeHeapProto(w io.Writer, profile []memProfileRecord, rate int64, default
 			hideRuntime = false
 		}
 
-		values[0], values[1] = scaleHeapSample(record.AllocObjects, record.AllocBytes, rate)
-		values[2], values[3] = scaleHeapSample(record.InUseObjects(), record.InUseBytes(), rate)
+		values[0], values[1] = scaleHeapSample(record.AllocObjects, record.allocBytes(), rate)
+		values[2], values[3] = scaleHeapSample(record.inUseObjects(), record.inUseBytes(), rate)
 
 		var blockSize int64
 		if record.AllocObjects > 0 {
-			blockSize = record.AllocBytes / record.AllocObjects
+			blockSize = record.allocBytes() / record.AllocObjects
 		}
 		builder.pbSample(values, locs, func() {
 			if blockSize != 0 {

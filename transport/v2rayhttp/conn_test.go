@@ -18,7 +18,7 @@ func (r *closeReader) Close() error { r.closed.Store(true); return nil }
 
 func TestHTTP2LateSetup(t *testing.T) {
 	for range 100 {
-		conn := NewLateHTTPConn(io.Discard)
+		conn := NewLateHTTPConn(io.Discard, nil)
 		done := make(chan error, 1)
 		go func() {
 			data, err := io.ReadAll(conn)
@@ -36,7 +36,7 @@ func TestHTTP2LateSetup(t *testing.T) {
 }
 
 func TestHTTP2CloseBeforeSetup(t *testing.T) {
-	conn := NewLateHTTPConn(io.Discard)
+	conn := NewLateHTTPConn(io.Discard, nil)
 	done := make(chan error, 1)
 	go func() { _, err := conn.Read(make([]byte, 1)); done <- err }()
 	if err := conn.Close(); err != nil {
@@ -53,7 +53,7 @@ func TestHTTP2CloseBeforeSetup(t *testing.T) {
 }
 
 func TestHTTP2SetupError(t *testing.T) {
-	conn := NewLateHTTPConn(io.Discard)
+	conn := NewLateHTTPConn(io.Discard, nil)
 	expected := errors.New("handshake failed")
 	conn.Setup(nil, expected)
 	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, expected) {

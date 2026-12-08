@@ -22,7 +22,10 @@ import (
 	mDNS "github.com/miekg/dns"
 )
 
-var _ adapter.DNSTransport = (*TCPTransport)(nil)
+var (
+	_ adapter.DNSTransport         = (*TCPTransport)(nil)
+	_ adapter.IdleConnectionKeeper = (*TCPTransport)(nil)
+)
 
 func RegisterTCP(registry *dns.TransportRegistry) {
 	dns.RegisterTransport[option.RemoteDNSServerOptions](registry, C.DNSTypeTCP, NewTCP)
@@ -64,31 +67,31 @@ func NewTCPRaw(adapter dns.TransportAdapter, dialer N.Dialer, serverAddr M.Socks
 			}
 			return conn, nil
 		},
-		write: func(conn net.Conn, message *mDNS.Msg, queryId uint16) error {
-			return WriteMessage(conn, queryId, message)
-		},
-		readNext: func(conn net.Conn) (*mDNS.Msg, error) {
-			return ReadMessage(conn)
-		},
 		retryReadError: true,
 		probeReuse:     true,
+		tcpKeepalive:   true,
 	})
 	return t
 }
 
-func (t *TCPTransport) Start(stage adapter.StartStage) error {
+func (t *TCPTransport) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	if stage != adapter.StartStateStart {
 		return nil
 	}
+	scope.Add(t.multiplexer.Close)
 	return dialer.InitializeDetour(t.dialer)
-}
-
-func (t *TCPTransport) Close() error {
-	return t.multiplexer.Close()
 }
 
 func (t *TCPTransport) Reset() {
 	t.multiplexer.Reset()
+}
+
+func (t *TCPTransport) SetKeepIdleConnections(keep bool) {
+	t.multiplexer.SetKeepIdleConnections(keep)
+}
+
+func (t *TCPTransport) CloseIdleConnections() {
+	t.multiplexer.CloseIdleConnections()
 }
 
 func (t *TCPTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
@@ -114,37 +117,99 @@ func setConnDeadline(ctx context.Context, conn net.Conn, needClose bool) func() 
 }
 
 func ReadMessage(reader io.Reader) (*mDNS.Msg, error) {
+	message, _, _, err := readMessage(reader)
+	return message, err
+}
+
+func readMessage(reader io.Reader) (*mDNS.Msg, time.Duration, bool, error) {
 	var responseLen uint16
 	err := binary.Read(reader, binary.BigEndian, &responseLen)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	if responseLen < 10 {
-		return nil, mDNS.ErrShortRead
+		return nil, 0, false, mDNS.ErrShortRead
 	}
 	buffer := buf.NewSize(int(responseLen))
 	defer buffer.Release()
 	_, err = buffer.ReadFullFrom(reader, int(responseLen))
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	var message mDNS.Msg
 	err = message.Unpack(buffer.Bytes())
-	return &message, err
+	if err != nil {
+		return &message, 0, false, err
+	}
+	var (
+		keepalive    time.Duration
+		hasKeepalive bool
+	)
+	if message.Response {
+		keepalive, hasKeepalive = stripEDNS0TCPKeepalive(&message)
+	}
+	return &message, keepalive, hasKeepalive, nil
 }
 
 func WriteMessage(writer io.Writer, messageId uint16, message *mDNS.Msg) error {
-	requestLen := message.Len()
-	buffer := buf.NewSize(3 + requestLen)
-	defer buffer.Release()
-	common.Must(binary.Write(buffer, binary.BigEndian, uint16(requestLen)))
-	exMessage := *message
+	return writeMessage(writer, messageId, message, false)
+}
+
+func writeMessage(writer io.Writer, messageId uint16, message *mDNS.Msg, tcpKeepalive bool) error {
+	exMessage := message.Copy()
 	exMessage.Id = messageId
 	exMessage.Compress = true
+	if tcpKeepalive && !exMessage.Response {
+		setEDNS0TCPKeepalive(exMessage)
+	}
+	buffer := buf.NewSize(3 + exMessage.Len())
+	defer buffer.Release()
+	lengthBuffer := buffer.Extend(2)
 	rawMessage, err := exMessage.PackBuffer(buffer.FreeBytes())
 	if err != nil {
 		return err
 	}
+	binary.BigEndian.PutUint16(lengthBuffer, uint16(len(rawMessage)))
 	buffer.Truncate(2 + len(rawMessage))
 	return common.Error(writer.Write(buffer.Bytes()))
+}
+
+func setEDNS0TCPKeepalive(message *mDNS.Msg) {
+	opt := message.IsEdns0()
+	if opt == nil {
+		message.SetEdns0(mDNS.DefaultMsgSize, false)
+		opt = message.IsEdns0()
+	}
+	for _, option := range opt.Option {
+		if keepalive, isKeepalive := option.(*mDNS.EDNS0_TCP_KEEPALIVE); isKeepalive {
+			keepalive.Timeout = 0
+			return
+		}
+	}
+	opt.Option = append(opt.Option, &mDNS.EDNS0_TCP_KEEPALIVE{
+		Code: mDNS.EDNS0TCPKEEPALIVE,
+	})
+}
+
+func stripEDNS0TCPKeepalive(message *mDNS.Msg) (time.Duration, bool) {
+	opt := message.IsEdns0()
+	if opt == nil || len(opt.Option) == 0 {
+		return 0, false
+	}
+	var (
+		timeout time.Duration
+		found   bool
+	)
+	kept := opt.Option[:0]
+	for _, option := range opt.Option {
+		if keepalive, isKeepalive := option.(*mDNS.EDNS0_TCP_KEEPALIVE); isKeepalive {
+			timeout = time.Duration(keepalive.Timeout) * 100 * time.Millisecond
+			found = true
+			continue
+		}
+		kept = append(kept, option)
+	}
+	clear(opt.Option[len(kept):])
+	opt.Option = kept
+	return timeout, found
 }

@@ -1,10 +1,7 @@
 package v2rayhttpupgrade
 
 import (
-	"bufio"
 	"context"
-	"github.com/sagernet/sing/common/buf"
-	sBufio "github.com/sagernet/sing/common/bufio"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +14,8 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/transport/v2rayhttp"
 	"github.com/sagernet/sing/common"
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -115,11 +114,16 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		s.invalidRequest(writer, request, http.StatusInternalServerError, E.Cause(err, "hijack failed"))
 		return
 	}
-	conn, err = preserveUpgradePayload(conn, reader.Reader)
-	if err != nil {
-		_ = conn.Close()
-		s.invalidRequest(writer, request, 0, E.Cause(err, "read buffered payload"))
-		return
+	if cacheLen := reader.Reader.Buffered(); cacheLen > 0 {
+		cache := buf.NewSize(cacheLen)
+		_, err = cache.ReadFullFrom(reader.Reader, cacheLen)
+		if err != nil {
+			cache.Release()
+			conn.Close()
+			s.invalidRequest(writer, request, 0, E.Cause(err, "read cache"))
+			return
+		}
+		conn = bufio.NewCachedConn(conn, cache)
 	}
 	s.handler.NewConnectionEx(v2rayhttp.DupContext(request.Context()), conn, sHttp.SourceAddress(request), M.Socksaddr{}, nil)
 }
@@ -151,18 +155,4 @@ func (s *Server) ServePacket(listener net.PacketConn) error {
 
 func (s *Server) Close() error {
 	return common.Close(common.PtrOrNil(s.httpServer))
-}
-
-// net/http may read authentication bytes together with the upgrade request.
-func preserveUpgradePayload(conn net.Conn, reader *bufio.Reader) (net.Conn, error) {
-	if reader.Buffered() == 0 {
-		return conn, nil
-	}
-	size := reader.Buffered()
-	buffer := buf.NewSize(size)
-	if _, err := buffer.ReadFullFrom(reader, size); err != nil {
-		buffer.Release()
-		return conn, err
-	}
-	return sBufio.NewCachedConn(conn, buffer), nil
 }

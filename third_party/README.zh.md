@@ -4,9 +4,9 @@
 
 | 目录 | 原始模块与版本 | 保留范围 | 本地修改 |
 | --- | --- | --- | --- |
-| `sing-vmess` | `github.com/sagernet/sing-vmess v0.2.8-0.20250909125414-3aed155119a1` | VMess、VLESS 及编译所需的同包辅助代码 | 同步用户表发布、VMess 旧版密钥刷新和关闭；握手读取不可变快照；Vision 保留 TLS/uTLS 对象指针，避免整数地址还原；VLESS 响应头状态原子发布，避免与协议头预留空间读取并发竞争 |
-| `sing-shadowsocks` | `github.com/sagernet/sing-shadowsocks v0.2.8` | `shadowaead`、`shadowaead_2022` | 先构造完整用户表再发布；TCP、UDP 和 UDP 会话初始化使用同一快照；SS2022 关闭不访问正在初始化的写入器 |
-| `sing-quic` | `github.com/sagernet/sing-quic v0.7.0-beta.4` | TUIC、Hysteria2 服务端及同包辅助代码 | 用户与密码在同一把锁下发布和读取，保留 QUIC 监听器与已有会话 |
+| `sing-vmess` | `github.com/sagernet/sing-vmess v0.2.9-0.20261130040717-f97239c0f17e` | VMess、VLESS 及编译所需的同包辅助代码 | 同步用户表发布、VMess 旧版密钥刷新和关闭；握手读取不可变快照；Vision 保留 TLS/uTLS 对象指针，避免整数地址还原；VLESS 响应头状态原子发布，避免与协议头预留空间读取并发竞争 |
+| `sing-shadowsocks` | `github.com/sagernet/sing-shadowsocks v0.2.9-0.20260929204512-65740e0f0e3e` | `shadowaead_2022` | 用户表快照采用上游实现；关闭连接时避免与首包写入器初始化竞争 |
+| `sing-quic` | `github.com/sagernet/sing-quic v0.7.2-0.20261204043913-9b628e33ef1b` | TUIC、Hysteria2 服务端及同包辅助代码 | 用户与密码在同一把锁下发布和读取，保留 QUIC 监听器与已有会话 |
 | `mieru` | `github.com/enfein/mieru/v3 v3.29.0` | `pkg/protocol` | 同步 Mux 与 UDP Underlay 的用户快照，TCP 已有连接保留原用户表；启动时向调用方返回监听失败 |
 
 各目录保留原项目许可证和版权声明。`sources.json` 记录每份原始文件的模块版本、相对路径和 SHA-256；其中校验值用于核对修改前的来源，不能当成本地修改后文件的校验值。导入路径调整只用于引用本目录内需要一同编译的辅助代码。

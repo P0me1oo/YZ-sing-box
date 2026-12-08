@@ -34,7 +34,7 @@ func gunTestFrame(t *testing.T, payload string) []byte {
 func TestLateGunConnReadDuringSetup(t *testing.T) {
 	frame := gunTestFrame(t, "grpc response")
 	for range 64 {
-		conn := newLateGunConn(io.Discard)
+		conn := newLateGunConn(io.Discard, nil)
 		start := make(chan struct{})
 		var workers sync.WaitGroup
 		workers.Add(2)
@@ -59,7 +59,7 @@ func TestLateGunConnReadDuringSetup(t *testing.T) {
 
 func TestLateGunConnSetupError(t *testing.T) {
 	want := errors.New("setup failed")
-	conn := newLateGunConn(io.Discard)
+	conn := newLateGunConn(io.Discard, nil)
 	go conn.setup(nil, want)
 	for range 2 {
 		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, want) {
@@ -71,7 +71,7 @@ func TestLateGunConnSetupError(t *testing.T) {
 func TestLateGunConnCloseBeforeSetup(t *testing.T) {
 	writerReader, writer := io.Pipe()
 	defer writerReader.Close()
-	conn := newLateGunConn(writer)
+	conn := newLateGunConn(writer, nil)
 	done := make(chan error, 1)
 	go func() {
 		_, err := conn.Read(make([]byte, 1))
@@ -102,7 +102,7 @@ func TestLateGunConnCloseBeforeSetup(t *testing.T) {
 
 func TestLateGunConnConcurrentSetupAndClose(t *testing.T) {
 	for range 64 {
-		conn := newLateGunConn(io.Discard)
+		conn := newLateGunConn(io.Discard, nil)
 		reader := &gunTestReader{Reader: bytes.NewReader(nil)}
 		start := make(chan struct{})
 		var workers sync.WaitGroup
